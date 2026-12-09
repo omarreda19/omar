@@ -357,6 +357,7 @@
       files: [],
       notes: [],
       officeWithdrawals: [],
+      cloudWithdrawalIds: new Set(),
       expandedItems: new Set(),
       accountsTab: 'summary'
     };
@@ -2258,51 +2259,54 @@
 
     async function submitEditWithdrawal(e, wdId) {
       e.preventDefault();
+      if (!sb) return showToast('تعذر الاتصال بالسحابة؛ لم يتم حفظ التعديل.', 'error');
       const patch = {
         withdrawn_by: document.getElementById('ewd-by').value.trim(),
         amount: Number(document.getElementById('ewd-amount').value),
         withdrawal_date: document.getElementById('ewd-date').value,
         notes: document.getElementById('ewd-notes').value.trim()
       };
-
-      const local = getLocalWithdrawals().map((w) => (w.id === wdId ? { ...w, ...patch } : w));
-      saveLocalWithdrawals(local);
-      STATE.officeWithdrawals = STATE.officeWithdrawals.map((w) => (w.id === wdId ? { ...w, ...patch } : w));
-
-      if (sb) {
+      try {
+        const { error } = await sb.from('office_withdrawals').update(patch).eq('id', wdId);
+        if (error) throw error;
+        const updated = { ...STATE.officeWithdrawals.find((x) => x.id === wdId), ...patch };
+        const local = getLocalWithdrawals().map((w) => (w.id === wdId ? { ...w, ...patch } : w));
+        saveLocalWithdrawals(local);
+        STATE.officeWithdrawals = STATE.officeWithdrawals.map((w) => (w.id === wdId ? updated : w));
         try {
-          await sb.from('office_withdrawals').update(patch).eq('id', wdId);
+          await sb.from('quick_notes').update({ content: `[STUDIO_WD]${JSON.stringify(updated)}` }).like('content', `[STUDIO_WD]%"id":"${wdId}"%`);
         } catch (_) {}
-        try {
-          await sb.from('quick_notes').update({
-            content: `[STUDIO_WD]${JSON.stringify({ id: wdId, project_id: STATE.officeWithdrawals.find((x) => x.id === wdId)?.project_id, ...patch })}`
-          }).like('content', `[STUDIO_WD]%"id":"${wdId}"%`);
-        } catch (_) {}
-      }
-
-      closeModal();
-      renderCurrentView();
-      await refreshAllData();
-      showToast('تم تعديل سحب المكتب وإعادة احتساب الرصيد المتاح.');
+        closeModal();
+        await refreshAllData();
+        showToast('تم تعديل السحب وحفظه سحابيًا؛ سيظهر في كل الأجهزة.');
+      } catch (err) { showToast(translateError(err, 'تعذر حفظ التعديل سحابيًا؛ لم يتغير السجل.'), 'error'); }
     }
 
     async function deleteOfficeWithdrawal(wdId) {
-      const local = getLocalWithdrawals().filter((w) => w.id !== wdId);
-      saveLocalWithdrawals(local);
-      STATE.officeWithdrawals = STATE.officeWithdrawals.filter((w) => w.id !== wdId);
+      if (!sb) return showToast('تعذر الاتصال بالسحابة؛ لم يتم حذف السجل.', 'error');
+      try {
+        const { error } = await sb.from('office_withdrawals').delete().eq('id', wdId);
+        if (error) throw error;
+        const local = getLocalWithdrawals().filter((w) => w.id !== wdId);
+        saveLocalWithdrawals(local);
+        STATE.officeWithdrawals = STATE.officeWithdrawals.filter((w) => w.id !== wdId);
+        try { await sb.from('quick_notes').delete().like('content', `[STUDIO_WD]%"id":"${wdId}"%`); } catch (_) {}
+        await refreshAllData();
+        showToast('تم حذف السحب سحابيًا وتحديث الحسابات على كل الأجهزة.');
+      } catch (err) { showToast(translateError(err, 'تعذر حذف السجل سحابيًا.'), 'error'); }
+    }
 
-      if (sb) {
-        try {
-          await sb.from('office_withdrawals').delete().eq('id', wdId);
-        } catch (_) {}
-        try {
-          await sb.from('quick_notes').delete().like('content', `[STUDIO_WD]%"id":"${wdId}"%`);
-        } catch (_) {}
-      }
-
-      renderCurrentView();
-      await refreshAllData();
-      showToast('تم حذف حركة السحب وإعادة المبلغ للرصيد المتاح.');
+    async function syncLocalWithdrawalsToCloud() {
+      if (!sb) return showToast('تعذر الاتصال بالسحابة.', 'error');
+      const pending = getLocalWithdrawals().filter((w) => w?.id && !STATE.cloudWithdrawalIds.has(w.id));
+      if (!pending.length) return showToast('كل سحوبات هذا الجهاز متزامنة بالفعل.');
+      try {
+        const rows = pending.map((w) => ({ id: w.id, project_id: w.project_id, amount: Number(w.amount) || 0, withdrawn_by: w.withdrawn_by || 'المكتب', withdrawal_date: w.withdrawal_date || todayLocal(), notes: w.notes || '' }));
+        const { error } = await sb.from('office_withdrawals').upsert(rows, { onConflict: 'id' });
+        if (error) throw error;
+        await refreshAllData();
+        showToast(`تمت مزامنة ${rows.length} سحب محلي مع السحابة بنجاح.`);
+      } catch (err) { showToast(translateError(err, 'تعذرت مزامنة السحوبات المحلية.'), 'error'); }
     }
 
     // =========================================================================
@@ -2356,6 +2360,7 @@
 
     async function submitOfficeWithdrawal(e, projectId) {
       e.preventDefault();
+      if (!sb) return showToast('تعذر الاتصال بالسحابة؛ لم يتم تسجيل السحب.', 'error');
       const amount = Number(document.getElementById('wd-amount').value);
       const withdrawn_by = document.getElementById('wd-by').value;
       const withdrawal_date = document.getElementById('wd-date').value;
@@ -2373,37 +2378,28 @@
         created_at: new Date().toISOString()
       };
 
-      // حفظ دائم محلياً لضمان عدم ضياع السحوبات أبداً عند إعادة تحميل الصفحة
-      const local = getLocalWithdrawals();
-      local.unshift(row);
-      saveLocalWithdrawals(local);
-      STATE.officeWithdrawals = [row, ...STATE.officeWithdrawals];
-
-      if (sb) {
+      try {
+        const { error } = await sb.from('office_withdrawals').insert({
+          id: row.id,
+          project_id: projectId,
+          amount,
+          withdrawn_by,
+          withdrawal_date,
+          notes
+        });
+        if (error) throw error;
+        // النسخة الاحتياطية السحابية لا تؤثر في نجاح الحفظ الرئيسي.
         try {
-          await sb.from('office_withdrawals').insert({
-            id: row.id,
-            project_id: projectId,
-            amount,
-            withdrawn_by,
-            withdrawal_date,
-            notes
-          });
+          await sb.from('quick_notes').insert({ user_id: STATE.session?.user?.id || null, project_id: projectId, content: `[STUDIO_WD]${JSON.stringify(row)}` });
         } catch (_) {}
-        // حفظ نسخة احتياطية سحابية في جدول quick_notes لضمان ثباتها عبر كل الأجهزة والمتصفحات
-        try {
-          await sb.from('quick_notes').insert({
-            user_id: STATE.session?.user?.id || null,
-            project_id: projectId,
-            content: `[STUDIO_WD]${JSON.stringify(row)}`
-          });
-        } catch (_) {}
-      }
-
-      closeModal();
-      renderCurrentView();
-      await refreshAllData();
-      showToast(`تم تسجيل سحب (${formatEGP(amount)}) باسم ${withdrawn_by} وخصمه من الرصيد المتاح للمشروع.`);
+        const local = getLocalWithdrawals();
+        local.unshift(row);
+        saveLocalWithdrawals(local);
+        STATE.officeWithdrawals = [row, ...STATE.officeWithdrawals];
+        closeModal();
+        await refreshAllData();
+        showToast(`تم تسجيل سحب (${formatEGP(amount)}) وحفظه سحابيًا لكل الأجهزة.`);
+      } catch (err) { showToast(translateError(err, 'تعذر تسجيل السحب سحابيًا؛ لم يتم اعتماده.'), 'error'); }
     }
 
     async function saveStudioShareSettings(e) {
@@ -2700,7 +2696,7 @@
             <div class="acc-sec ${cls('withdrawals')} bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl overflow-hidden shadow-2xs print-clean-card">
               <div class="p-4 border-b border-[#EEF0F2] flex justify-between items-center">
                 <h4 class="font-black text-sm text-[#111111]">سجل سحوبات الاستوديو (${filteredWithdrawals.length})</h4>
-                <span class="text-xs font-extrabold text-rose-800 bg-rose-50 px-3 py-1 rounded-xl">-${formatEGP(filteredWithdrawals.reduce((s, w) => s + (Number(w.amount) || 0), 0))}</span>
+                <div class="flex items-center gap-2"><button onclick="syncLocalWithdrawalsToCloud()" class="no-print px-3 py-1.5 rounded-full bg-[#F1F3F5] hover:bg-[#E6E9EC] text-[#111111] font-extrabold text-[11px] cursor-pointer">مزامنة سحوبات هذا الجهاز</button><span class="text-xs font-extrabold text-rose-800 bg-rose-50 px-3 py-1 rounded-xl">-${formatEGP(filteredWithdrawals.reduce((s, w) => s + (Number(w.amount) || 0), 0))}</span></div>
               </div>
               <div class="overflow-x-auto">
                 <table class="w-full text-right text-xs">
@@ -3743,6 +3739,10 @@
         if (!fileRes.error && fileRes.data) STATE.files = fileRes.data;
         if (!noteRes.error && noteRes.data) STATE.notes = noteRes.data;
 
+        STATE.cloudWithdrawalIds = (!wdRes.error && Array.isArray(wdRes.data))
+          ? new Set(wdRes.data.map((w) => w.id).filter(Boolean))
+          : new Set();
+
         const localWd = getLocalWithdrawals();
         const cloudNoteWd = (STATE.notes || [])
           .filter((n) => String(n.content || '').startsWith('[STUDIO_WD]'))
@@ -3755,12 +3755,14 @@
           })
           .filter(Boolean);
 
+        // مصدر الحقيقة هو جدول السحوبات السحابي. تستخدم الملاحظات والبيانات المحلية
+        // فقط كنسخة احتياطية للسجلات غير الموجودة في الجدول، ولا يجوز لها استبدال السجل السحابي.
         const mergedMap = new Map();
-        localWd.forEach((w) => { if (w?.id) mergedMap.set(w.id, w); });
-        cloudNoteWd.forEach((w) => { if (w?.id) mergedMap.set(w.id, w); });
         if (!wdRes.error && Array.isArray(wdRes.data)) {
           wdRes.data.forEach((w) => { if (w?.id) mergedMap.set(w.id, w); });
         }
+        cloudNoteWd.forEach((w) => { if (w?.id && !mergedMap.has(w.id)) mergedMap.set(w.id, w); });
+        localWd.forEach((w) => { if (w?.id && !mergedMap.has(w.id)) mergedMap.set(w.id, w); });
 
         const mergedWd = Array.from(mergedMap.values());
         mergedWd.sort((a, b) => String(b.withdrawal_date || '').localeCompare(String(a.withdrawal_date || '')));
