@@ -3755,14 +3755,16 @@
           })
           .filter(Boolean);
 
-        // مصدر الحقيقة هو جدول السحوبات السحابي. تستخدم الملاحظات والبيانات المحلية
-        // فقط كنسخة احتياطية للسجلات غير الموجودة في الجدول، ولا يجوز لها استبدال السجل السحابي.
+        // عند نجاح تحميل الجدول، السحابة هي مصدر الحقيقة الوحيد. لا نخلط أي
+        // سجلات محلية قديمة بها حتى لا يختلف الرصيد بين جهاز وآخر.
+        // نستخدم النسخ الاحتياطية فقط عند تعذر الوصول للجدول أصلًا.
         const mergedMap = new Map();
         if (!wdRes.error && Array.isArray(wdRes.data)) {
           wdRes.data.forEach((w) => { if (w?.id) mergedMap.set(w.id, w); });
+        } else {
+          cloudNoteWd.forEach((w) => { if (w?.id) mergedMap.set(w.id, w); });
+          localWd.forEach((w) => { if (w?.id && !mergedMap.has(w.id)) mergedMap.set(w.id, w); });
         }
-        cloudNoteWd.forEach((w) => { if (w?.id && !mergedMap.has(w.id)) mergedMap.set(w.id, w); });
-        localWd.forEach((w) => { if (w?.id && !mergedMap.has(w.id)) mergedMap.set(w.id, w); });
 
         const mergedWd = Array.from(mergedMap.values());
         mergedWd.sort((a, b) => String(b.withdrawal_date || '').localeCompare(String(a.withdrawal_date || '')));
