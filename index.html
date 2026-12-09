@@ -90,62 +90,45 @@
       }
     }
   </style>
-  <style id="bauhaus-theme">
-  @import url('https://fonts.googleapis.com/css2?family=Alexandria:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap');
+  <style id="grid-theme">
+  @import url('https://fonts.googleapis.com/css2?family=Alexandria:wght@400;500;700;900&family=Jost:wght@500;700;900&display=swap');
   @media screen {
-    :root { --bg:#EDECEA; --ink:#2B2B2D; --line:#FFFFFF; --blue:#869DCB; --sand:#E5D497; --rose:#E59A94; }
-    * { font-family:'Outfit','Alexandria',sans-serif; }
-    html body, html body [class~="bg-[#C7DBEA]"], html body [class~="bg-[#C7DBEA]/90"] { background-color:var(--bg); color:var(--ink); }
-    html body .font-black { font-weight:600; } html body .font-extrabold, html body .font-bold { font-weight:500; }
-    html body [class~="bg-[#FFFFFF]"], html body #modal-box { background-color:#F4F3F1; border:1.5px solid var(--line); border-radius:24px; box-shadow:none; }
-    html body [class~="bg-[#111111]"] { background-color:var(--ink); }
-    html body [class~="text-[#2F6FA3]"] { color:#4F6AA3; }
-    .bn { display:grid; grid-template-columns:repeat(12,1fr); gap:14px; }
-    .bn > * { grid-column:span 12; background:#F4F3F1; border:1.5px solid #fff; border-radius:24px; padding:20px; min-width:0; }
-    .bn h4 { font-size:14px; font-weight:600; margin-bottom:8px; }
-    .bn small { color:#8A8A8E; font-size:12px; }
-    .bn b { font-size:26px; font-weight:600; display:block; }
-    .bn .hi { background:none; border:0; padding:4px; font-size:34px; font-weight:600; }
-    .bn .hi span { color:var(--blue); }
-    .bn .blue { background:var(--blue); color:#fff; border:0; } .bn .blue small { color:#fff; }
-    .bn .dark { background:var(--ink); color:#fff; border:0; display:flex; flex-wrap:wrap; gap:8px; align-content:center; }
-    .bn button { background:#fff; color:var(--ink); border-radius:99px; padding:8px 16px; font-size:13px; cursor:pointer; }
-    .bars { display:flex; gap:10px; align-items:flex-end; height:86px; margin-top:12px; text-align:center; }
-    .bars div { flex:1; } .bars i { display:block; background:var(--blue); border-radius:8px; margin:0 auto 4px; width:16px; }
-    .gauge { width:130px; height:65px; margin:12px auto 0; border-radius:130px 130px 0 0; position:relative; overflow:hidden; }
-    .gauge::after { content:""; position:absolute; inset:14px 14px 0; background:#F4F3F1; border-radius:130px 130px 0 0; }
-    .tx { display:flex; justify-content:space-between; gap:10px; padding:11px 0; border-top:1px solid #fff; font-size:14px; }
-    .split { display:flex; gap:8px; margin-top:12px; } .split i { height:18px; border-radius:7px; min-width:8px; }
+    :root { --ink:#111; --paper:#FFFBEF; --red:#DC2626; --blue:#0560B5; --yellow:#FFC72C; --teal:#3FA7AC; }
+    * { font-family:'Jost','Alexandria',sans-serif; }
+    html body, html body [class~="bg-[#C7DBEA]"], html body [class~="bg-[#C7DBEA]/90"], html body #login-screen { background-color:var(--paper); color:var(--ink); }
+    html body [class*="rounded"] { border-radius:0; }
+    html body [class*="shadow"] { box-shadow:none; }
+    html body [class~="bg-[#FFFFFF]"] { background-color:#fff; border:4px solid var(--ink); }
+    html body [class~="text-[#2F6FA3]"] { color:var(--blue); }
+    html body header { border-bottom:6px solid var(--ink); }
+
+    /* اللوحة الرئيسية: مربعات متلاصقة بخطوط سوداء */
+    html body #main-content > .grid:is([class*="lg:grid-cols-3"],[class*="sm:grid-cols-4"]) { gap:6px; background:var(--ink); border:6px solid var(--ink); }
+    html body #main-content > .grid:is([class*="lg:grid-cols-3"],[class*="sm:grid-cols-4"]) > * { border:0; min-height:130px; }
+    html body #main-content [class*="lg:col-span-2"][class~="bg-[#111111]"] { background:var(--red); }
+    html body #main-content [class*="lg:col-span-2"][class~="bg-[#111111]"] :is(h3,p,span) { color:#fff; }
+    html body #main-content > .grid[class*="lg:grid-cols-3"] > [class~="bg-[#FFFFFF]"] { background:var(--yellow); }
+    html body #main-content > .grid[class*="lg:grid-cols-3"] > [class~="bg-[#FFFFFF]"] * { color:var(--ink); }
+    html body #main-content > .grid[class*="sm:grid-cols-4"] > :nth-child(1) { background:var(--blue); }
+    html body #main-content > .grid[class*="sm:grid-cols-4"] > :nth-child(1) > div * { color:#fff; }
+    html body #main-content > .grid[class*="sm:grid-cols-4"] > :nth-child(3) { background:var(--teal); }
+    html body #main-content > .grid[class*="sm:grid-cols-4"] > :nth-child(3) > div * { color:var(--ink); }
+    html body #main-content > .grid[class*="sm:grid-cols-4"] > :nth-child(4) { background:var(--yellow); }
+    html body #main-content > .grid[class*="sm:grid-cols-4"] > :nth-child(4) > div * { color:var(--ink); }
+
+    html body #main-content thead, html body #main-content thead tr { background:var(--yellow); color:var(--ink); border-bottom:3px solid var(--ink); }
+    html body button[class~="bg-[#111111]"]:hover { background:var(--blue); }
+    html body input[class], html body select[class], html body textarea[class] { border:3px solid var(--ink); background:#fff; }
+    html body aside { background:var(--ink); border-inline-end:6px solid var(--yellow); }
+    html body #desktop-nav { padding:0; } html body #desktop-nav > * { margin:0; }
+    html body #desktop-nav button { border-bottom:3px solid #444; }
+    html body #desktop-nav button[class~="bg-white"], html body #mobile-nav button[class~="bg-white"] { background:var(--red); color:#fff; }
+    html body #sidebar-avatar { background:var(--yellow); }
+    html body #bottom-nav { border-top:6px solid var(--yellow); }
+    html body #modal-box { border:6px solid var(--ink); border-top:18px solid var(--blue); }
+    html body #login-screen div[class*="lg:col-span-5"] { background:var(--blue); }
+    html body #login-screen div[class*="lg:col-span-5"] * { color:#fff; }
   }
-  @media screen and (min-width:900px) {
-    .bn .hi, .bn .w8 { grid-column:span 8; } .bn .w4 { grid-column:span 4; }
-  }
-  @media screen and (min-width:1024px) {
-    html body #app-shell aside { width:76px; margin:12px; height:calc(100vh - 24px); top:12px; border-radius:99px; background:var(--ink); box-shadow:none; }
-    html body aside > div:first-child, html body aside > div:nth-child(2) > div + div { display:none; }
-    html body aside > div:nth-child(2) { margin:14px 0 0; padding:0; justify-content:center; background:none; border:0; }
-    html body #desktop-nav { padding:12px; }
-    html body #desktop-nav button { width:50px; height:50px; padding:0; justify-content:center; border-radius:50%; filter:grayscale(1); }
-    html body #desktop-nav button > span:not(:first-child) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-    html body aside > div:last-child { padding:12px 8px 22px; }
-    html body aside > div:last-child button { font-size:10px; padding:4px; }
-  }
-  @media print { .bn { display:none; } }
-  @media screen {
-    html body, html body [class~="bg-[#C7DBEA]"], html body [class~="bg-[#C7DBEA]/90"] { background-color:#FBFAF7; }
-    html body #main-content { background-image:linear-gradient(#2749d60d 1px,transparent 1px),linear-gradient(90deg,#2749d60d 1px,transparent 1px); background-size:24px 24px; }
-    .sum { display:flex; flex-wrap:wrap; gap:12px 32px; align-items:center; padding-bottom:14px; border-bottom:2px solid #2B2B2D; }
-    .sum small { display:block; color:#77777c; font-size:12px; } .sum strong { font-size:22px; font-weight:600; }
-    .sum button, .tw > button:last-child { cursor:pointer; }
-    .sum button { margin-inline-start:auto; background:#2749D6; color:#fff; padding:8px 18px; border-radius:99px; }
-    .city { display:flex; gap:28px; align-items:flex-end; overflow-x:auto; padding:20px 8px 0; }
-    .tw { flex:0 0 140px; text-align:center; }
-    .roof { height:34px; border:1.5px solid #2B2B2D; border-bottom:0; border-radius:70px 70px 0 0; }
-    .fl { display:block; width:100%; height:22px; min-height:0 !important; border:1.5px solid #2B2B2D; border-bottom:0; cursor:pointer; }
-    .tw .nm { width:100%; border-top:4px solid #2B2B2D; padding-top:8px; font-weight:600; font-size:14px; }
-    .info { min-height:24px; margin-top:10px; font-size:14px; }
-  }
-  @media print { .sum, .city, .info { display:none; } }
   </style>
 </head>
 <body class="min-h-screen antialiased selection:bg-[#111111] selection:text-white">
@@ -4050,48 +4033,6 @@
         showLoginScreen();
       }
     })();
-  </script>
-  <script id="bauhaus-home">
-  (() => {
-    const original = window.renderHomeView;
-    if (typeof original !== 'function') return;
-    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
-    window.renderHomeView = function (allowed) {
-      const box = document.createElement('template');
-      box.innerHTML = original.apply(this, arguments);
-      const hero = box.content.querySelector('[class*="lg:grid-cols-3"]');
-      if (!hero) return box.innerHTML;
-      const see = canSeeFinance();
-      let net = 0, due = 0;
-      allowed.forEach((p) => { const f = computeFinancials(p); net += f.paymentsTotal - f.totalSpent - f.officeWithdrawn; due += f.officeEarned - f.officeWithdrawn; });
-      const colors = ['#E8432E', '#2749D6', '#F7B719'];
-      const towers = allowed.map((p, n) => {
-        const items = STATE.items.filter((i) => i.project_id === p.id);
-        const color = colors[n % 3];
-        const floors = items.map((it) => {
-          const pct = Math.min(100, Math.max(0, Number(it.completion_percentage) || 0));
-          const cost = it.total_cost ?? (Number(it.materials_cost) || 0) + (Number(it.labor_cost) || 0);
-          const text = `${p.name}: ${it.title || 'بند'}، ${pct}%` + (see ? `، ${formatEGP(cost)}` : '');
-          return `<button type="button" class="fl" title="${esc(text)}" aria-label="${esc(text)}" onclick="document.getElementById('bh-info').textContent=this.title" style="background:linear-gradient(to left,${color} ${pct}%,#fff ${pct}%)"></button>`;
-        }).reverse().join('');
-        const done = items.filter((i) => Number(i.completion_percentage) >= 100).length;
-        return `<div class="tw"><div class="roof" style="background:${items.length && done === items.length ? color : '#fff'}"></div>${floors}<button type="button" class="nm" onclick="STATE.selectedProjectId='${esc(p.id)}'; switchTab('projects')">${esc(p.name)}</button><small>${done} من ${items.length} بند</small></div>`;
-      }).join('');
-      const view = document.createElement('div');
-      view.innerHTML = `
-        <div class="sum">
-          <div><small>الرصيد المتاح</small><strong>${see ? formatEGP(net) : '---'}</strong></div>
-          <div><small>المتبقي للاستوديو</small><strong>${see ? formatEGP(due) : '---'}</strong></div>
-          <div><small>مهام متأخرة</small><strong>${STATE.tasks.filter(isTaskOverdue).length}</strong></div>
-          <button type="button" onclick="openNewProjectModal()">مشروع جديد</button>
-        </div>
-        <div class="city">${towers || '<p>أضف أول مشروع عشان يبدأ البناء.</p>'}</div>
-        <p class="info" id="bh-info" aria-live="polite">اضغط على أي دور لعرض تفاصيل البند، أو على اسم المشروع لفتحه.</p>`;
-      hero.replaceWith(view);
-      box.content.querySelector('[class*="sm:grid-cols-4"]')?.remove();
-      return box.innerHTML;
-    };
-  })();
   </script>
 </body>
 </html>
