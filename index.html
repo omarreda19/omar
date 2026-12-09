@@ -247,6 +247,10 @@
     const LOCAL_WD_KEY = 'tashtibat_office_withdrawals_v1';
     const LOCAL_PCT_KEY = 'tashtibat_office_pct_v1';
     const LOCAL_ITEM_CONTRACTORS_KEY = 'tashtibat_item_contractors_v1';
+    const WAREHOUSE_NOTE_PREFIX = '[STEEL_WAREHOUSE]';
+    const STUDIO_SHARES_NOTE_PREFIX = '[STUDIO_PARTNER_SHARES]';
+    const LOCAL_STUDIO_SHARES_KEY = 'steel_studio_partner_shares_v1';
+    const EXPENSE_SCOPE_NOTE_PREFIX = '[EXPENSE_SCOPE]';
 
     const sb = (window.supabase && typeof window.supabase.createClient === 'function')
       ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -336,6 +340,7 @@
       projectSearch: '',
       accountsProjectFilter: 'ALL',
       materialsStatusFilter: 'ALL',
+      warehouseSearch: '',
       profiles: [],
       projects: [],
       items: [],
@@ -672,6 +677,79 @@
       return null;
     }
 
+    // نسب الشركاء محفوظة سحابياً في quick_notes مع نسخة محلية احتياطية.
+    // النسب تُحسب من إجمالي المصروف الفعلي للمشروع (حجم الشغل المنفذ حتى الآن).
+    function getStudioShareSettings() {
+      const cloud = (STATE.notes || []).find((n) => String(n.content || '').startsWith(STUDIO_SHARES_NOTE_PREFIX));
+      if (cloud) {
+        try {
+          const saved = JSON.parse(String(cloud.content).slice(STUDIO_SHARES_NOTE_PREFIX.length));
+          return {
+            note_id: cloud.id,
+            admin_pct: Math.max(0, Number(saved.admin_pct) || 0),
+            omar_pct: Math.max(0, Number(saved.omar_pct) || 0)
+          };
+        } catch (_) {}
+      }
+      try {
+        const saved = JSON.parse(localStorage.getItem(LOCAL_STUDIO_SHARES_KEY) || '{}');
+        return { note_id: null, admin_pct: Math.max(0, Number(saved.admin_pct) || 6), omar_pct: Math.max(0, Number(saved.omar_pct) || 40) };
+      } catch (_) {
+        return { note_id: null, admin_pct: 6, omar_pct: 40 };
+      }
+    }
+
+    function saveLocalStudioShareSettings(settings) {
+      try { localStorage.setItem(LOCAL_STUDIO_SHARES_KEY, JSON.stringify({ admin_pct: settings.admin_pct, omar_pct: settings.omar_pct })); } catch (_) {}
+    }
+
+    function getPartnerShareSummary(project, financials = computeFinancials(project)) {
+      const settings = getStudioShareSettings();
+      const base = Number(financials.officeBase) || 0;
+      const withdrawals = STATE.officeWithdrawals.filter((w) => w.project_id === project.id);
+      const isOmar = (w) => String(w.withdrawn_by || '').includes('عمر');
+      const isAdmin = (w) => {
+        const who = String(w.withdrawn_by || '');
+        return who.includes('شريك') || who.includes('إدارة') || who.includes('المكتب');
+      };
+      const adminWithdrawn = withdrawals.filter(isAdmin).reduce((s, w) => s + (Number(w.amount) || 0), 0);
+      const omarWithdrawn = withdrawals.filter(isOmar).reduce((s, w) => s + (Number(w.amount) || 0), 0);
+      const adminDue = Math.round(base * settings.admin_pct / 100);
+      const omarDue = Math.round(base * settings.omar_pct / 100);
+      return {
+        base, settings, adminDue, omarDue, adminWithdrawn, omarWithdrawn,
+        adminRemaining: adminDue - adminWithdrawn,
+        omarRemaining: omarDue - omarWithdrawn
+      };
+    }
+
+    function getExpenseScopeRecord(expenseId) {
+      for (const note of (STATE.notes || [])) {
+        const content = String(note.content || '');
+        if (!content.startsWith(EXPENSE_SCOPE_NOTE_PREFIX)) continue;
+        try {
+          const row = JSON.parse(content.slice(EXPENSE_SCOPE_NOTE_PREFIX.length));
+          if (row.expense_id === expenseId) return { ...row, note_id: note.id };
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    function getExpenseScope(expenseId) {
+      return getExpenseScopeRecord(expenseId)?.scope === 'other' ? 'other' : 'general';
+    }
+
+    async function saveExpenseScope(expenseId, scope) {
+      if (!sb || !expenseId) return;
+      const current = getExpenseScopeRecord(expenseId);
+      const content = EXPENSE_SCOPE_NOTE_PREFIX + JSON.stringify({ expense_id: expenseId, scope: scope === 'other' ? 'other' : 'general' });
+      const request = current?.note_id
+        ? sb.from('quick_notes').update({ content }).eq('id', current.note_id)
+        : sb.from('quick_notes').insert({ user_id: STATE.session?.user?.id || null, content });
+      const { error } = await request;
+      if (error) throw error;
+    }
+
     // حساب المؤشرات المالية مع خصم سحوبات المكتب فوراً من الرصيد المتاح
     function computeFinancials(project) {
       const pItems = STATE.items.filter((i) => i.project_id === project.id);
@@ -690,16 +768,19 @@
         .filter((p) => p.project_id === project.id)
         .reduce((s, p) => s + (Number(p.amount) || 0), 0);
 
-      const expensesTotal = STATE.expenses
-        .filter((e) => e.project_id === project.id)
+      const projectExpenses = STATE.expenses.filter((e) => e.project_id === project.id);
+      const expensesTotal = projectExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const otherExpensesTotal = projectExpenses.filter((e) => getExpenseScope(e.id) === 'other')
         .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const generalExpensesTotal = expensesTotal - otherExpensesTotal;
 
       const designCost = (Number(project.design_3d_cost) || 0) + (Number(project.execution_plans_cost) || 0);
       const totalSpent = itemsCost + expensesTotal + designCost;
+      const officeBase = itemsCost + generalExpensesTotal + designCost;
       const contract = Number(project.contract_value) || 0;
 
       const officePct = getProjectOfficePct(project);
-      const officeEarned = Math.round((totalSpent * officePct) / 100);
+      const officeEarned = Math.round((officeBase * officePct) / 100);
       const officeWithdrawn = STATE.officeWithdrawals
         .filter((w) => w.project_id === project.id)
         .reduce((s, w) => s + (Number(w.amount) || 0), 0);
@@ -710,8 +791,11 @@
       return {
         itemsCost,
         expensesTotal,
+        generalExpensesTotal,
+        otherExpensesTotal,
         designCost,
         totalSpent,
+        officeBase,
         paymentsTotal,
         contract,
         balanceBeforeOffice,
@@ -780,6 +864,7 @@
       { id: 'accounts', icon: '💰', label: 'الحسابات', title: 'الحسابات وسحوبات الاستوديو', visible: () => true },
       { id: 'payments', icon: '🧾', label: 'دفعات العملاء', title: 'دفعات العملاء', visible: () => canSeeFinance() },
       { id: 'materials', icon: '📦', label: 'طلبات الخامات', title: 'طلبات الخامات', visible: () => true },
+      { id: 'warehouse', icon: '🏪', label: 'المخزن', title: 'المخزن والجرد', visible: () => true },
       { id: 'appointments', icon: '📅', label: 'المواعيد والمهام', title: 'المواعيد والمهام', visible: () => true },
       { id: 'workers', icon: '👷', label: 'العمال والصنايعية', title: 'العمال والصنايعية', visible: () => true },
       { id: 'team', icon: '👥', label: 'الفريق والصلاحيات', title: 'الفريق والصلاحيات', visible: () => isMainAdmin() },
@@ -850,6 +935,7 @@
       else if (STATE.activeTab === 'accounts') main.innerHTML = renderAccountsAndExpensesView(allowed);
       else if (STATE.activeTab === 'payments') main.innerHTML = renderClientPaymentsView(allowed);
       else if (STATE.activeTab === 'materials') main.innerHTML = renderMaterialsView(allowed);
+      else if (STATE.activeTab === 'warehouse') main.innerHTML = renderWarehouseView(allowed);
       else if (STATE.activeTab === 'appointments') main.innerHTML = renderAppointmentsView(allowed);
       else if (STATE.activeTab === 'workers') main.innerHTML = renderWorkersView(allowed);
       else if (STATE.activeTab === 'team') main.innerHTML = renderTeamView();
@@ -2004,6 +2090,13 @@
               </div>
             </div>
             <div>
+              <label class="block font-extrabold text-[#4A4F57] mb-1">طريقة الاحتساب</label>
+              <select id="eexp-scope" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-bold">
+                <option value="general" ${getExpenseScope(exp.id) === 'general' ? 'selected' : ''}>مصروفات عامة — تدخل في نسبة المكتب</option>
+                <option value="other" ${getExpenseScope(exp.id) === 'other' ? 'selected' : ''}>مصروفات أخرى — لا تدخل في نسبة المكتب</option>
+              </select>
+            </div>
+            <div>
               <label class="block font-extrabold text-[#4A4F57] mb-1">الوصف *</label>
               <input id="eexp-desc" type="text" required value="${exp.description || ''}" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE]" />
             </div>
@@ -2031,6 +2124,7 @@
           expense_date: document.getElementById('eexp-date').value
         }).eq('id', expId);
         if (error) throw error;
+        await saveExpenseScope(expId, document.getElementById('eexp-scope').value);
         closeModal();
         await refreshAllData();
         showToast('تم تعديل المصروف العام وتحديث الرصيد.');
@@ -2044,6 +2138,8 @@
       try {
         const { error } = await sb.from('general_expenses').delete().eq('id', expId);
         if (error) throw error;
+        const scopeNote = getExpenseScopeRecord(expId);
+        if (scopeNote?.note_id) await sb.from('quick_notes').delete().eq('id', scopeNote.note_id);
         await refreshAllData();
         showToast('تم حذف المصروف العام.');
       } catch (err) {
@@ -2310,6 +2406,31 @@
       showToast(`تم تسجيل سحب (${formatEGP(amount)}) باسم ${withdrawn_by} وخصمه من الرصيد المتاح للمشروع.`);
     }
 
+    async function saveStudioShareSettings(e) {
+      e.preventDefault();
+      const admin_pct = Number(document.getElementById('share-admin-pct').value);
+      const omar_pct = Number(document.getElementById('share-omar-pct').value);
+      if (!Number.isFinite(admin_pct) || !Number.isFinite(omar_pct) || admin_pct < 0 || omar_pct < 0 || admin_pct + omar_pct > 100) {
+        return showToast('أدخل نسبًا صحيحة، ويجب ألا يتجاوز مجموعها 100٪.', 'error');
+      }
+      const settings = { admin_pct, omar_pct };
+      saveLocalStudioShareSettings(settings);
+      if (!sb) { renderCurrentView(); return showToast('تم حفظ النسب محليًا.'); }
+      try {
+        const existing = getStudioShareSettings();
+        const content = STUDIO_SHARES_NOTE_PREFIX + JSON.stringify(settings);
+        if (existing.note_id) {
+          const { error } = await sb.from('quick_notes').update({ content }).eq('id', existing.note_id);
+          if (error) throw error;
+        } else {
+          const { error } = await sb.from('quick_notes').insert({ user_id: STATE.session?.user?.id || null, content });
+          if (error) throw error;
+        }
+        await refreshAllData();
+        showToast('تم حفظ نسب الشركاء سحابيًا وإعادة احتساب الحقوق.');
+      } catch (err) { showToast(translateError(err), 'error'); }
+    }
+
     function renderAccountsAndExpensesView(allowed) {
       const today = todayLocal();
       const printDateStr = new Date().toLocaleDateString('ar-EG', {
@@ -2317,18 +2438,32 @@
         month: 'long',
         day: 'numeric'
       });
-      const accTab = (!canSeeFinance() && ['withdrawals', 'payments'].includes(STATE.accountsTab)) ? 'summary' : STATE.accountsTab;
+      const accTab = (!canSeeFinance() && ['shares', 'withdrawals', 'payments'].includes(STATE.accountsTab)) ? 'summary' : STATE.accountsTab;
       const cls = (t) => (accTab === t ? '' : 'hidden');
       const accTabs = [['summary', 'الملخص'], ['expenses', 'المصروفات'], ['items', 'تفصيل البنود']]
-        .concat(canSeeFinance() ? [['withdrawals', 'سحوبات الاستوديو'], ['payments', 'دفعات العملاء']] : []);
+        .concat(canSeeFinance() ? [['shares', 'حقوق الشركاء'], ['withdrawals', 'سحوبات الاستوديو'], ['payments', 'دفعات العملاء']] : []);
       const target = STATE.accountsProjectFilter === 'ALL'
         ? allowed
         : allowed.filter((p) => p.id === STATE.accountsProjectFilter);
       const targetIds = new Set(target.map((p) => p.id));
       const filteredExpenses = STATE.expenses.filter((e) => targetIds.has(e.project_id));
+      const filteredGeneralExpenses = filteredExpenses.filter((e) => getExpenseScope(e.id) === 'general');
+      const filteredOtherExpenses = filteredExpenses.filter((e) => getExpenseScope(e.id) === 'other');
       const filteredWithdrawals = STATE.officeWithdrawals.filter((w) => targetIds.has(w.project_id));
       const filteredItems = STATE.items.filter((it) => targetIds.has(it.project_id));
       const filteredPayments = STATE.payments.filter((pay) => targetIds.has(pay.project_id));
+      const shareSettings = getStudioShareSettings();
+      const partnerTotals = target.reduce((sum, p) => {
+        const share = getPartnerShareSummary(p);
+        sum.base += share.base;
+        sum.adminDue += share.adminDue;
+        sum.omarDue += share.omarDue;
+        sum.adminWithdrawn += share.adminWithdrawn;
+        sum.omarWithdrawn += share.omarWithdrawn;
+        sum.adminRemaining += share.adminRemaining;
+        sum.omarRemaining += share.omarRemaining;
+        return sum;
+      }, { base: 0, adminDue: 0, omarDue: 0, adminWithdrawn: 0, omarWithdrawn: 0, adminRemaining: 0, omarRemaining: 0 });
       const scopeTitle = STATE.accountsProjectFilter === 'ALL'
         ? 'جميع المشاريع الجارية'
         : (target[0]?.name || 'مشروع محدد');
@@ -2371,8 +2506,8 @@
           <div class="acc-sec ${cls('expenses')} max-w-2xl no-print">
             <form onsubmit="submitGlobalExpense(event)" class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-5 space-y-3.5 text-xs shadow-2xs">
               <div class="pb-2.5 border-b border-[#EEF0F2]">
-                <h4 class="font-black text-sm text-[#2F6FA3]">إضافة مصروف عام جديد</h4>
-                <p class="text-[11px] text-[#6B7280] font-semibold mt-0.5">يُخصم تلقائياً من الرصيد المتاح للمشروع</p>
+                <h4 class="font-black text-sm text-[#2F6FA3]">إضافة مصروف جديد</h4>
+                <p class="text-[11px] text-[#6B7280] font-semibold mt-0.5">النوعان يُخصمان من الرصيد؛ المصروف العام وحده يدخل في نسبة المكتب.</p>
               </div>
               <div>
                 <label class="block text-[#4A4F57] font-extrabold mb-1">المشروع *</label>
@@ -2380,11 +2515,18 @@
                   ${allowed.map((p) => `<option value="${p.id}">${p.name}</option>`).join('')}
                 </select>
               </div>
-              <div class="grid grid-cols-2 gap-2.5">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label class="block text-[#4A4F57] font-extrabold mb-1">النوع</label>
                   <select id="ge-cat" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] text-[#111111] font-bold">
                     ${Object.entries(EXPENSE_CAT_AR).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-[#4A4F57] font-extrabold mb-1">قسم المصروف</label>
+                  <select id="ge-scope" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] text-[#111111] font-bold">
+                    <option value="general">مصروفات عامة (تدخل في النسبة)</option>
+                    <option value="other">مصروفات أخرى (بدون نسبة)</option>
                   </select>
                 </div>
                 <div>
@@ -2449,6 +2591,33 @@
               }).join('')}
             </div>
 
+            ${canSeeFinance() ? `
+            <div class="acc-sec ${cls('shares')} space-y-5">
+              <div class="bg-[#111111] text-white rounded-3xl p-5 sm:p-6 shadow-lg">
+                <div class="flex flex-wrap gap-4 justify-between items-start">
+                  <div>
+                    <span class="inline-block px-3 py-1 rounded-full bg-white/10 text-[#BFD6E8] text-[11px] font-extrabold">حقوق الشركاء — ${scopeTitle}</span>
+                    <h4 class="mt-3 text-xl sm:text-2xl font-black">توزيع تلقائي من حجم الشغل المنفذ</h4>
+                    <p class="text-xs sm:text-sm text-[#D4D4D4] mt-1.5">أساس الحساب الحالي: إجمالي المصروف الفعلي على البنود والمصروفات العامة.</p>
+                  </div>
+                  <div class="bg-white/10 rounded-3xl px-4 py-3 text-xs font-bold min-w-48"><span class="text-[#BFD6E8] block">إجمالي الشغل المنفذ</span><strong class="text-lg text-white">${formatEGP(partnerTotals.base)}</strong></div>
+                </div>
+              </div>
+
+              <form onsubmit="saveStudioShareSettings(event)" class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-5 shadow-2xs">
+                <div class="flex flex-wrap justify-between items-center gap-2 pb-4 border-b border-[#EEF0F2]"><div><h4 class="font-black text-base text-[#111111]">نسب حقوق الشركاء</h4><p class="text-xs text-[#6B7280] font-semibold mt-0.5">قابلة للتعديل وتُحفظ سحابياً لتظهر في كل الأجهزة.</p></div><span class="text-xs font-extrabold bg-[#F1F3F5] px-3 py-1.5 rounded-full">الإجمالي: ${Number(shareSettings.admin_pct + shareSettings.omar_pct)}%</span></div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4"><div><label class="block text-xs font-extrabold text-[#4A4F57] mb-1">شريك / إدارة (%)</label><input id="share-admin-pct" type="number" required min="0" max="100" step="0.01" value="${shareSettings.admin_pct}" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] text-[#111111] font-bold" /></div><div><label class="block text-xs font-extrabold text-[#4A4F57] mb-1">مهندس عمر (%)</label><input id="share-omar-pct" type="number" required min="0" max="100" step="0.01" value="${shareSettings.omar_pct}" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] text-[#111111] font-bold" /></div></div>
+                <button type="submit" class="mt-4 px-5 py-2.5 rounded-full bg-[#111111] text-white font-extrabold text-xs cursor-pointer">حفظ النسب وإعادة الحساب</button>
+              </form>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-5 space-y-3 shadow-2xs"><div class="flex justify-between items-center"><h4 class="font-black text-base">شريك / إدارة</h4><span class="px-3 py-1 rounded-full bg-[#F1F3F5] text-[#111111] font-black text-sm">${shareSettings.admin_pct}%</span></div><div class="grid grid-cols-2 gap-2.5 text-xs"><div class="p-3 rounded-3xl bg-[#F1F3F5]"><span class="text-[#6B7280] block">إجمالي المستحق</span><strong class="text-[#111111] font-black">${formatEGP(partnerTotals.adminDue)}</strong></div><div class="p-3 rounded-3xl bg-rose-50"><span class="text-rose-800 block">تم سحبه</span><strong class="text-rose-900 font-black">-${formatEGP(partnerTotals.adminWithdrawn)}</strong></div></div><div class="p-3.5 rounded-3xl bg-[#2F6FA3]/12 border border-[#2F6FA3]/25"><span class="text-[#2F6FA3] font-bold text-xs block">المتبقي له الآن</span><strong class="text-xl text-[#111111] font-black">${formatEGP(partnerTotals.adminRemaining)}</strong></div></div>
+                <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-5 space-y-3 shadow-2xs"><div class="flex justify-between items-center"><h4 class="font-black text-base">مهندس عمر</h4><span class="px-3 py-1 rounded-full bg-[#F1F3F5] text-[#111111] font-black text-sm">${shareSettings.omar_pct}%</span></div><div class="grid grid-cols-2 gap-2.5 text-xs"><div class="p-3 rounded-3xl bg-[#F1F3F5]"><span class="text-[#6B7280] block">إجمالي المستحق</span><strong class="text-[#111111] font-black">${formatEGP(partnerTotals.omarDue)}</strong></div><div class="p-3 rounded-3xl bg-rose-50"><span class="text-rose-800 block">تم سحبه</span><strong class="text-rose-900 font-black">-${formatEGP(partnerTotals.omarWithdrawn)}</strong></div></div><div class="p-3.5 rounded-3xl bg-[#2F6FA3]/12 border border-[#2F6FA3]/25"><span class="text-[#2F6FA3] font-bold text-xs block">المتبقي له الآن</span><strong class="text-xl text-[#111111] font-black">${formatEGP(partnerTotals.omarRemaining)}</strong></div></div>
+              </div>
+
+              <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl overflow-hidden shadow-2xs"><div class="p-4 border-b border-[#EEF0F2]"><h4 class="font-black text-sm text-[#111111]">تفصيل الحقوق حسب المشروع</h4></div><div class="overflow-x-auto"><table class="w-full text-right text-xs"><thead class="bg-[#F1F3F5] text-[#4A4F57] font-extrabold"><tr><th class="p-3.5">المشروع</th><th class="p-3.5">حجم الشغل المنفذ</th><th class="p-3.5">متبقي شريك / إدارة</th><th class="p-3.5">متبقي مهندس عمر</th></tr></thead><tbody class="divide-y divide-[#EEF0F2]">${target.map((p) => { const share = getPartnerShareSummary(p); return `<tr><td class="p-3.5 font-extrabold text-[#111111]">${p.name}</td><td class="p-3.5 text-[#4A4F57]">${formatEGP(share.base)}</td><td class="p-3.5 font-black text-[#2F6FA3]">${formatEGP(share.adminRemaining)}</td><td class="p-3.5 font-black text-[#2F6FA3]">${formatEGP(share.omarRemaining)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="p-8 text-center text-[#6B7280] font-bold">لا توجد مشاريع ضمن هذا التصفية.</td></tr>'}</tbody></table></div></div>
+            </div>` : ''}
+
             <!-- جدول تفصيل تكاليف البنود الـ 11 (يظهر بوضوح في التقرير والطباعة) -->
             <div class="acc-sec ${cls('items')} bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl overflow-hidden shadow-2xs print-clean-card">
               <div class="p-4 border-b border-[#EEF0F2] flex justify-between items-center">
@@ -2495,14 +2664,18 @@
             </div>
 
             <div class="acc-sec ${cls('expenses')} bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl overflow-hidden shadow-2xs print-clean-card">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-px bg-[#E8EBEE] border-b border-[#E8EBEE]">
+                <div class="bg-[#FFFFFF] p-4"><span class="text-xs font-extrabold text-[#2F6FA3] block">مصروفات عامة — تدخل في نسبة المكتب</span><strong class="mt-1 block text-lg text-[#111111] font-black">${formatEGP(filteredGeneralExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0))}</strong></div>
+                <div class="bg-[#FFFFFF] p-4"><span class="text-xs font-extrabold text-amber-800 block">مصروفات أخرى — لا تدخل في النسبة</span><strong class="mt-1 block text-lg text-[#111111] font-black">${formatEGP(filteredOtherExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0))}</strong></div>
+              </div>
               <div class="p-4 border-b border-[#EEF0F2] flex justify-between items-center">
-                <h4 class="font-black text-sm text-[#111111]">سجل المصروفات العامة (${filteredExpenses.length})</h4>
+                <h4 class="font-black text-sm text-[#111111]">سجل المصروفات (${filteredExpenses.length})</h4>
                 <span class="text-xs font-extrabold text-[#2F6FA3] bg-[#F1F3F5] px-3 py-1 rounded-xl">${formatEGP(filteredExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0))}</span>
               </div>
               <div class="overflow-x-auto">
                 <table class="w-full text-right text-xs">
                   <thead class="bg-[#F1F3F5] text-[#4A4F57] font-extrabold">
-                    <tr><th class="p-3.5">التاريخ</th><th class="p-3.5">المشروع</th><th class="p-3.5">النوع</th><th class="p-3.5">الوصف</th><th class="p-3.5">القيمة</th><th class="p-3.5 no-print">إجراءات</th></tr>
+                    <tr><th class="p-3.5">التاريخ</th><th class="p-3.5">المشروع</th><th class="p-3.5">النوع</th><th class="p-3.5">الاحتساب</th><th class="p-3.5">الوصف</th><th class="p-3.5">القيمة</th><th class="p-3.5 no-print">إجراءات</th></tr>
                   </thead>
                   <tbody class="divide-y divide-[#EEF0F2]">
                     ${filteredExpenses.length ? filteredExpenses.map((e) => `
@@ -2510,13 +2683,14 @@
                         <td class="p-3.5 text-[#6B7280] whitespace-nowrap">${e.expense_date}</td>
                         <td class="p-3.5 font-extrabold text-[#111111]">${allowed.find((p) => p.id === e.project_id)?.name || 'مشروع'}</td>
                         <td class="p-3.5 text-[#4A4F57]">${EXPENSE_CAT_AR[e.category] || e.category}</td>
+                        <td class="p-3.5">${getExpenseScope(e.id) === 'other' ? '<span class="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 font-bold">أخرى — بدون نسبة</span>' : '<span class="px-2.5 py-1 rounded-full bg-[#2F6FA3]/10 text-[#2F6FA3] font-bold">عامة — تدخل النسبة</span>'}</td>
                         <td class="p-3.5 text-[#111111]">${e.description}</td>
                         <td class="p-3.5 font-black text-[#2F6FA3] whitespace-nowrap">${formatEGP(e.amount)}</td>
                         <td class="p-3.5 whitespace-nowrap no-print">
                           <button onclick="openEditExpenseModal('${e.id}')" class="px-2.5 py-1 rounded-lg bg-[#F1F3F5] hover:bg-[#E6E9EC] text-[#111111] font-bold text-[11px] cursor-pointer">تعديل</button>
                           <button onclick="openConfirmDeleteModal('حذف مصروف عام', 'هل أنت متأكد من حذف هذا المصروف (${formatEGP(e.amount)})؟', () => deleteExpense('${e.id}'))" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 font-bold text-[11px] cursor-pointer">حذف</button>
                         </td>
-                      </tr>`).join('') : '<tr><td colspan="6" class="p-8 text-center text-[#6B7280] font-bold">لا توجد مصروفات عامة مسجلة.</td></tr>'}
+                      </tr>`).join('') : '<tr><td colspan="7" class="p-8 text-center text-[#6B7280] font-bold">لا توجد مصروفات مسجلة.</td></tr>'}
                   </tbody>
                 </table>
               </div>
@@ -2589,17 +2763,18 @@
       e.preventDefault();
       if (!sb) return;
       try {
-        const { error } = await sb.from('general_expenses').insert({
+        const { data, error } = await sb.from('general_expenses').insert({
           project_id: document.getElementById('ge-proj').value,
           category: document.getElementById('ge-cat').value,
           amount: Number(document.getElementById('ge-amount').value),
           description: document.getElementById('ge-desc').value.trim(),
           expense_date: document.getElementById('ge-date').value,
           responsible_person: document.getElementById('ge-person').value.trim()
-        });
+        }).select().single();
         if (error) throw error;
+        await saveExpenseScope(data.id, document.getElementById('ge-scope').value);
         await refreshAllData();
-        showToast('تم حفظ المصروف العام وتحديث الرصيد المتاح.');
+        showToast('تم حفظ المصروف وتحديث الرصيد وحقوق الشركاء.');
       } catch (err) {
         showToast(translateError(err), 'error');
       }
@@ -2824,6 +2999,133 @@
       } catch (err) {
         showToast(translateError(err), 'error');
       }
+    }
+
+    // =========================================================================
+    // 9.5 المخزن والجرد — سجل حركات البواقي والصرف للأقسام
+    // =========================================================================
+    function getWarehouseEntries() {
+      return (STATE.notes || []).map((n) => {
+        const content = String(n.content || '');
+        if (!content.startsWith(WAREHOUSE_NOTE_PREFIX)) return null;
+        try {
+          return { ...JSON.parse(content.slice(WAREHOUSE_NOTE_PREFIX.length)), note_id: n.id, created_at: n.created_at };
+        } catch (_) { return null; }
+      }).filter(Boolean);
+    }
+
+    function getWarehouseBalances() {
+      const map = new Map();
+      getWarehouseEntries().forEach((entry) => {
+        const name = String(entry.material_name || '').trim();
+        const unit = String(entry.unit || 'عدد').trim();
+        if (!name) return;
+        const key = `${name.toLocaleLowerCase('ar-EG')}|${unit}`;
+        if (!map.has(key)) map.set(key, { key, material_name: name, unit, quantity: 0, entries: [] });
+        const item = map.get(key);
+        item.quantity += entry.kind === 'out' ? -Math.abs(Number(entry.quantity) || 0) : Math.abs(Number(entry.quantity) || 0);
+        item.entries.push(entry);
+      });
+      return Array.from(map.values()).sort((a, b) => a.material_name.localeCompare(b.material_name, 'ar'));
+    }
+
+    function warehouseUnitOptions(selected = 'عدد') {
+      return ['عدد', 'شيكارة', 'متر', 'متر²', 'متر³', 'لوح', 'كرتونة', 'لفة', 'جالون', 'كيلو', 'طن']
+        .map((u) => `<option value="${u}" ${u === selected ? 'selected' : ''}>${u}</option>`).join('');
+    }
+
+    function renderWarehouseView(allowed) {
+      const allBalances = getWarehouseBalances();
+      const query = String(STATE.warehouseSearch || '').trim().toLocaleLowerCase('ar-EG');
+      const matches = (text) => String(text || '').toLocaleLowerCase('ar-EG').includes(query);
+      const balances = allBalances.filter((item) => !query || item.entries.some((e) =>
+        matches(item.material_name) || matches(item.unit) || matches(e.source) || matches(e.section) || matches(e.notes) ||
+        matches(allowed.find((p) => p.id === e.project_id)?.name)
+      ));
+      const available = allBalances.filter((i) => i.quantity > 0);
+      const totalUnits = allBalances.reduce((sum, i) => sum + Math.max(0, i.quantity), 0);
+      const sections = [...new Set([...DEFAULT_BOQ_11, ...STATE.items.map((i) => i.title).filter(Boolean)])];
+      const recent = getWarehouseEntries().filter((e) => !query ||
+        matches(e.material_name) || matches(e.unit) || matches(e.source) || matches(e.section) || matches(e.notes) ||
+        matches(allowed.find((p) => p.id === e.project_id)?.name)
+      ).sort((a, b) => String(b.created_at || b.date || '').localeCompare(String(a.created_at || a.date || ''))).slice(0, 18);
+
+      return `
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div class="bg-[#111111] text-white rounded-3xl p-5 shadow-2xs"><p class="text-xs font-bold text-[#BFD6E8]">أصناف المخزن</p><p class="mt-2 text-3xl font-black">${allBalances.length}</p></div>
+          <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-5 shadow-2xs"><p class="text-xs font-bold text-[#6B7280]">إجمالي الرصيد المتاح</p><p class="mt-2 text-3xl font-black text-[#2F6FA3]">${Number(totalUnits.toFixed(2))}</p></div>
+          <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-5 shadow-2xs"><p class="text-xs font-bold text-[#6B7280]">أصناف تحت الصفر</p><p class="mt-2 text-3xl font-black text-rose-700">${allBalances.filter((i) => i.quantity < 0).length}</p></div>
+        </div>
+
+        <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-4 sm:p-5 shadow-2xs">
+          <label class="block text-sm font-black text-[#111111] mb-2">بحث شامل داخل المخزن</label>
+          <input type="search" value="${escHtml(STATE.warehouseSearch)}" oninput="onWarehouseSearch(this)" placeholder="ابحث باسم الصنف، المشروع، القسم، المصدر أو أي ملاحظة..." class="w-full px-4 py-3 rounded-3xl bg-[#F1F3F5] border border-[#E8EBEE] text-[#111111] font-semibold" />
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <form onsubmit="submitWarehouseReceipt(event)" class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-5 space-y-3 shadow-2xs">
+            <div><h3 class="font-black text-base text-[#111111]">استلام بواقي شغل إلى المخزن</h3><p class="text-xs text-[#6B7280] font-semibold mt-1">سجّل أي بضاعة متبقية من المشروع لتدخل رصيد المخزن فورًا.</p></div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3"><div><label class="block text-xs font-extrabold mb-1">اسم الصنف *</label><input id="wh-in-name" required placeholder="مثال: سلك كهرباء 2.5 مم" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-semibold" /></div><div><label class="block text-xs font-extrabold mb-1">المشروع المصدر</label><select id="wh-in-project" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-bold"><option value="">بضاعة عامة / غير مرتبطة بمشروع</option>${allowed.map((p) => `<option value="${p.id}">${escHtml(p.name)}</option>`).join('')}</select></div></div>
+            <div class="grid grid-cols-2 gap-3"><div><label class="block text-xs font-extrabold mb-1">الكمية *</label><input id="wh-in-qty" type="number" required min="0.01" step="0.01" value="1" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-semibold" /></div><div><label class="block text-xs font-extrabold mb-1">الوحدة</label><select id="wh-in-unit" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-bold">${warehouseUnitOptions()}</select></div></div>
+            <div><label class="block text-xs font-extrabold mb-1">ملاحظات</label><input id="wh-in-notes" placeholder="حالة البضاعة أو مكانها بالمخزن..." class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-semibold" /></div>
+            <button type="submit" class="w-full py-2.5 rounded-full bg-[#111111] text-white font-extrabold cursor-pointer">إضافة إلى رصيد المخزن</button>
+          </form>
+
+          <form onsubmit="submitWarehouseIssue(event)" class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-5 space-y-3 shadow-2xs">
+            <div><h3 class="font-black text-base text-[#111111]">صرف بضاعة إلى قسم</h3><p class="text-xs text-[#6B7280] font-semibold mt-1">يخصم الصرف من الرصيد، ويسجل القسم والمشروع المستلم.</p></div>
+            <div><label class="block text-xs font-extrabold mb-1">الصنف المتاح *</label><select id="wh-out-index" required class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-bold"><option value="">اختر صنفًا من المخزن</option>${available.map((item, idx) => `<option value="${idx}">${escHtml(item.material_name)} — المتاح: ${Number(item.quantity.toFixed(2))} ${escHtml(item.unit)}</option>`).join('')}</select></div>
+            <div class="grid grid-cols-2 gap-3"><div><label class="block text-xs font-extrabold mb-1">الكمية *</label><input id="wh-out-qty" type="number" required min="0.01" step="0.01" value="1" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-semibold" /></div><div><label class="block text-xs font-extrabold mb-1">القسم المستلم *</label><select id="wh-out-section" required class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-bold">${sections.map((s) => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join('')}</select></div></div>
+            <div><label class="block text-xs font-extrabold mb-1">المشروع المستلم</label><select id="wh-out-project" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-bold"><option value="">بدون مشروع محدد</option>${allowed.map((p) => `<option value="${p.id}">${escHtml(p.name)}</option>`).join('')}</select></div>
+            <div><label class="block text-xs font-extrabold mb-1">ملاحظات الصرف</label><input id="wh-out-notes" placeholder="اسم المستلم أو رقم إذن الصرف..." class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] font-semibold" /></div>
+            <button type="submit" class="w-full py-2.5 rounded-full bg-[#2F6FA3] text-white font-extrabold cursor-pointer">صرف من المخزن</button>
+          </form>
+        </div>
+
+        <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl overflow-hidden shadow-2xs">
+          <div class="p-5 border-b border-[#EEF0F2] flex flex-wrap gap-2 justify-between items-center"><h3 class="font-black text-base">جرد المخزن</h3><span class="text-xs font-extrabold text-[#6B7280]">${balances.length} صنف مطابق</span></div>
+          <div class="overflow-x-auto"><table class="w-full text-right text-xs"><thead class="bg-[#F1F3F5] text-[#4A4F57] font-extrabold"><tr><th class="p-3.5">الصنف</th><th class="p-3.5">الرصيد</th><th class="p-3.5">الوحدة</th><th class="p-3.5">آخر حركة</th></tr></thead><tbody class="divide-y divide-[#EEF0F2]">${balances.length ? balances.map((item) => { const last = item.entries.slice().sort((a,b) => String(b.created_at || b.date || '').localeCompare(String(a.created_at || a.date || '')))[0]; return `<tr><td class="p-3.5 font-extrabold text-[#111111]">${escHtml(item.material_name)}</td><td class="p-3.5 font-black ${item.quantity < 0 ? 'text-rose-700' : 'text-[#2F6FA3]'}">${Number(item.quantity.toFixed(2))}</td><td class="p-3.5 text-[#4A4F57]">${escHtml(item.unit)}</td><td class="p-3.5 text-[#6B7280]">${last?.kind === 'out' ? `صرف إلى ${escHtml(last.section || 'قسم')}` : `استلام من ${escHtml(allowed.find((p) => p.id === last?.project_id)?.name || 'بواقي شغل')}`}</td></tr>`; }).join('') : '<tr><td colspan="4" class="p-10 text-center text-[#6B7280] font-bold">لا توجد أصناف مطابقة داخل المخزن.</td></tr>'}</tbody></table></div>
+        </div>
+
+        <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl overflow-hidden shadow-2xs"><div class="p-5 border-b border-[#EEF0F2]"><h3 class="font-black text-base">آخر حركات المخزن</h3></div><div class="overflow-x-auto"><table class="w-full text-right text-xs"><thead class="bg-[#F1F3F5] text-[#4A4F57] font-extrabold"><tr><th class="p-3.5">التاريخ</th><th class="p-3.5">الحركة</th><th class="p-3.5">الصنف</th><th class="p-3.5">الكمية</th><th class="p-3.5">الجهة</th><th class="p-3.5">ملاحظات</th></tr></thead><tbody class="divide-y divide-[#EEF0F2]">${recent.length ? recent.map((e) => `<tr><td class="p-3.5 text-[#6B7280]">${escHtml(e.date || String(e.created_at || '').slice(0,10) || '-')}</td><td class="p-3.5 font-extrabold ${e.kind === 'out' ? 'text-[#2F6FA3]' : 'text-[#3A6B4C]'}">${e.kind === 'out' ? 'صرف' : 'استلام بواقي'}</td><td class="p-3.5 font-extrabold">${escHtml(e.material_name)}</td><td class="p-3.5">${Number(e.quantity || 0)} ${escHtml(e.unit)}</td><td class="p-3.5">${escHtml(e.kind === 'out' ? (e.section || '-') : (allowed.find((p) => p.id === e.project_id)?.name || e.source || '-'))}</td><td class="p-3.5 text-[#6B7280]">${escHtml(e.notes || '-')}</td></tr>`).join('') : '<tr><td colspan="6" class="p-10 text-center text-[#6B7280] font-bold">لا توجد حركات مخزن حتى الآن.</td></tr>'}</tbody></table></div></div>
+      `;
+    }
+
+    function onWarehouseSearch(el) {
+      STATE.warehouseSearch = el.value;
+      renderCurrentView();
+      const input = document.querySelector('#main-content input[oninput="onWarehouseSearch(this)"]');
+      if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+    }
+
+    async function saveWarehouseEntry(entry) {
+      if (!sb) return false;
+      const content = WAREHOUSE_NOTE_PREFIX + JSON.stringify({ id: `wh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, date: todayLocal(), ...entry });
+      const { error } = await sb.from('quick_notes').insert({ user_id: STATE.session?.user?.id, content });
+      if (error) throw error;
+      return true;
+    }
+
+    async function submitWarehouseReceipt(e) {
+      e.preventDefault();
+      try {
+        await saveWarehouseEntry({ kind: 'in', material_name: document.getElementById('wh-in-name').value.trim(), quantity: Number(document.getElementById('wh-in-qty').value), unit: document.getElementById('wh-in-unit').value, project_id: document.getElementById('wh-in-project').value || null, source: 'بواقي شغل', notes: document.getElementById('wh-in-notes').value.trim() });
+        await refreshAllData();
+        showToast('تمت إضافة بواقي الشغل إلى رصيد المخزن.');
+      } catch (err) { showToast(translateError(err), 'error'); }
+    }
+
+    async function submitWarehouseIssue(e) {
+      e.preventDefault();
+      const available = getWarehouseBalances().filter((i) => i.quantity > 0);
+      const item = available[Number(document.getElementById('wh-out-index').value)];
+      const quantity = Number(document.getElementById('wh-out-qty').value) || 0;
+      if (!item || quantity <= 0) return showToast('اختر صنفًا وكمية صحيحة.', 'error');
+      if (quantity > item.quantity) return showToast(`الكمية المطلوبة أكبر من المتاح (${Number(item.quantity.toFixed(2))} ${item.unit}).`, 'error');
+      try {
+        await saveWarehouseEntry({ kind: 'out', material_name: item.material_name, quantity, unit: item.unit, project_id: document.getElementById('wh-out-project').value || null, section: document.getElementById('wh-out-section').value, source: 'صرف مخزن', notes: document.getElementById('wh-out-notes').value.trim() });
+        await refreshAllData();
+        showToast('تم صرف البضاعة وتحديث جرد المخزن.');
+      } catch (err) { showToast(translateError(err), 'error'); }
     }
 
     // =========================================================================
@@ -3305,7 +3607,7 @@
               <button type="submit" class="px-5 py-2.5 rounded-full bg-[#111111] hover:bg-[#2B2B2B] text-white font-extrabold cursor-pointer">حفظ</button>
             </form>
             <div class="space-y-2 max-h-56 overflow-y-auto">
-              ${STATE.notes.filter((n) => !String(n.content || '').startsWith('[STUDIO_WD]')).map((n) => `
+              ${STATE.notes.filter((n) => !String(n.content || '').startsWith('[STUDIO_WD]') && !String(n.content || '').startsWith(WAREHOUSE_NOTE_PREFIX) && !String(n.content || '').startsWith(STUDIO_SHARES_NOTE_PREFIX) && !String(n.content || '').startsWith(EXPENSE_SCOPE_NOTE_PREFIX)).map((n) => `
                 <div class="p-3 rounded-3xl bg-[#F1F3F5]/70 border border-[#E8EBEE] font-bold text-[#111111]">${n.content}</div>
               `).join('')}
             </div>
