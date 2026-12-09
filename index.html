@@ -1000,7 +1000,7 @@
         return Number(project.office_percentage) || 0;
       }
       const m = getLocalPctMap();
-      return m[project.id] !== undefined ? Number(m[project.id]) : 15;
+      return m[project.id] !== undefined ? Number(m[project.id]) : 10;
     }
 
     function getLocalWithdrawals() {
@@ -1046,24 +1046,31 @@
     }
 
     // نسب الشركاء محفوظة سحابياً في quick_notes مع نسخة محلية احتياطية.
-    // النسب تُحسب من إجمالي المصروف الفعلي للمشروع (حجم الشغل المنفذ حتى الآن).
+    // التقسيم يكون من حصة الاستوديو بعد احتساب نسبة المشروع، لا من إجمالي المصروف.
     function getStudioShareSettings() {
+      const normalize = (saved, noteId = null) => {
+        let admin_pct = Math.max(0, Number(saved?.admin_pct) || 0);
+        let omar_pct = Math.max(0, Number(saved?.omar_pct) || 0);
+        // تحويل الإعداد القديم (6% / 40%) إلى التقسيم الجديد لحصة الاستوديو (60% / 40%).
+        if (saved?.split_basis !== 'studio_share' && admin_pct === 6 && omar_pct === 40) {
+          admin_pct = 60;
+          omar_pct = 40;
+        }
+        if (!admin_pct && !omar_pct) { admin_pct = 60; omar_pct = 40; }
+        return { note_id: noteId, admin_pct, omar_pct };
+      };
       const cloud = (STATE.notes || []).find((n) => String(n.content || '').startsWith(STUDIO_SHARES_NOTE_PREFIX));
       if (cloud) {
         try {
           const saved = JSON.parse(String(cloud.content).slice(STUDIO_SHARES_NOTE_PREFIX.length));
-          return {
-            note_id: cloud.id,
-            admin_pct: Math.max(0, Number(saved.admin_pct) || 0),
-            omar_pct: Math.max(0, Number(saved.omar_pct) || 0)
-          };
+          return normalize(saved, cloud.id);
         } catch (_) {}
       }
       try {
         const saved = JSON.parse(localStorage.getItem(LOCAL_STUDIO_SHARES_KEY) || '{}');
-        return { note_id: null, admin_pct: Math.max(0, Number(saved.admin_pct) || 6), omar_pct: Math.max(0, Number(saved.omar_pct) || 40) };
+        return normalize(saved);
       } catch (_) {
-        return { note_id: null, admin_pct: 6, omar_pct: 40 };
+        return { note_id: null, admin_pct: 60, omar_pct: 40 };
       }
     }
 
@@ -1073,7 +1080,7 @@
 
     function getPartnerShareSummary(project, financials = computeFinancials(project)) {
       const settings = getStudioShareSettings();
-      const base = Number(financials.officeBase) || 0;
+      const base = Number(financials.officeEarned) || 0;
       const withdrawals = STATE.officeWithdrawals.filter((w) => w.project_id === project.id);
       const isOmar = (w) => String(w.withdrawn_by || '').includes('عمر');
       const isAdmin = (w) => {
@@ -1085,7 +1092,7 @@
       const adminDue = Math.round(base * settings.admin_pct / 100);
       const omarDue = Math.round(base * settings.omar_pct / 100);
       return {
-        base, settings, adminDue, omarDue, adminWithdrawn, omarWithdrawn,
+        base, studioPct: Number(financials.officePct) || 0, settings, adminDue, omarDue, adminWithdrawn, omarWithdrawn,
         adminRemaining: adminDue - adminWithdrawn,
         omarRemaining: omarDue - omarWithdrawn
       };
@@ -1571,7 +1578,7 @@
               </div>
               <div>
                 <label class="block font-extrabold text-[#4A4F57] mb-1">نسبة المكتب (%)</label>
-                <input id="np-pct" type="number" min="0" max="100" step="0.5" value="15" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE]" />
+                <input id="np-pct" type="number" min="0" max="100" step="0.5" value="10" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE]" />
               </div>
               <div>
                 <label class="block font-extrabold text-[#4A4F57] mb-1">المرحلة</label>
@@ -2773,10 +2780,10 @@
       e.preventDefault();
       const admin_pct = Number(document.getElementById('share-admin-pct').value);
       const omar_pct = Number(document.getElementById('share-omar-pct').value);
-      if (!Number.isFinite(admin_pct) || !Number.isFinite(omar_pct) || admin_pct < 0 || omar_pct < 0 || admin_pct + omar_pct > 100) {
-        return showToast('أدخل نسبًا صحيحة، ويجب ألا يتجاوز مجموعها 100٪.', 'error');
+      if (!Number.isFinite(admin_pct) || !Number.isFinite(omar_pct) || admin_pct < 0 || omar_pct < 0 || Math.abs(admin_pct + omar_pct - 100) > 0.001) {
+        return showToast('أدخل نسبًا صحيحة، ويجب أن يكون مجموع تقسيم الشركاء 100٪.', 'error');
       }
-      const settings = { admin_pct, omar_pct };
+      const settings = { admin_pct, omar_pct, split_basis: 'studio_share' };
       saveLocalStudioShareSettings(settings);
       if (!sb) { renderCurrentView(); return showToast('تم حفظ النسب محليًا.'); }
       try {
@@ -2960,16 +2967,16 @@
                 <div class="flex flex-wrap gap-4 justify-between items-start">
                   <div>
                     <span class="inline-block px-3 py-1 rounded-full bg-white/10 text-[#BFD6E8] text-[11px] font-extrabold">حقوق الشركاء — ${scopeTitle}</span>
-                    <h4 class="mt-3 text-xl sm:text-2xl font-black">توزيع تلقائي من حجم الشغل المنفذ</h4>
-                    <p class="text-xs sm:text-sm text-[#D4D4D4] mt-1.5">أساس الحساب الحالي: إجمالي المصروف الفعلي على البنود والمصروفات العامة.</p>
+                    <h4 class="mt-3 text-xl sm:text-2xl font-black">تقسيم حصة الاستوديو بين الشركاء</h4>
+                    <p class="text-xs sm:text-sm text-[#D4D4D4] mt-1.5">تُحسب نسبة الاستوديو من المشروع أولًا، ثم تُقسَّم هذه الحصة بين الشركاء.</p>
                   </div>
-                  <div class="bg-white/10 rounded-3xl px-4 py-3 text-xs font-bold min-w-48"><span class="text-[#BFD6E8] block">إجمالي الشغل المنفذ</span><strong class="text-lg text-white">${formatEGP(partnerTotals.base)}</strong></div>
+                  <div class="bg-white/10 rounded-3xl px-4 py-3 text-xs font-bold min-w-48"><span class="text-[#BFD6E8] block">إجمالي حصة الاستوديو</span><strong class="text-lg text-white">${formatEGP(partnerTotals.base)}</strong></div>
                 </div>
               </div>
 
               <form onsubmit="saveStudioShareSettings(event)" class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-5 shadow-2xs">
-                <div class="flex flex-wrap justify-between items-center gap-2 pb-4 border-b border-[#EEF0F2]"><div><h4 class="font-black text-base text-[#111111]">نسب حقوق الشركاء</h4><p class="text-xs text-[#6B7280] font-semibold mt-0.5">قابلة للتعديل وتُحفظ سحابياً لتظهر في كل الأجهزة.</p></div><span class="text-xs font-extrabold bg-[#F1F3F5] px-3 py-1.5 rounded-full">الإجمالي: ${Number(shareSettings.admin_pct + shareSettings.omar_pct)}%</span></div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4"><div><label class="block text-xs font-extrabold text-[#4A4F57] mb-1">شريك / إدارة (%)</label><input id="share-admin-pct" type="number" required min="0" max="100" step="0.01" value="${shareSettings.admin_pct}" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] text-[#111111] font-bold" /></div><div><label class="block text-xs font-extrabold text-[#4A4F57] mb-1">مهندس عمر (%)</label><input id="share-omar-pct" type="number" required min="0" max="100" step="0.01" value="${shareSettings.omar_pct}" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] text-[#111111] font-bold" /></div></div>
+                <div class="flex flex-wrap justify-between items-center gap-2 pb-4 border-b border-[#EEF0F2]"><div><h4 class="font-black text-base text-[#111111]">تقسيم حصة الاستوديو</h4><p class="text-xs text-[#6B7280] font-semibold mt-0.5">مثال: إذا كانت حصة الاستوديو 10٪، يُقسم هذا الـ10٪ بين الشركاء. الإعداد قابل للتعديل ويحفظ سحابيًا.</p></div><span class="text-xs font-extrabold bg-[#F1F3F5] px-3 py-1.5 rounded-full">الإجمالي: ${Number(shareSettings.admin_pct + shareSettings.omar_pct)}%</span></div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4"><div><label class="block text-xs font-extrabold text-[#4A4F57] mb-1">شريك / إدارة من حصة الاستوديو (%)</label><input id="share-admin-pct" type="number" required min="0" max="100" step="0.01" value="${shareSettings.admin_pct}" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] text-[#111111] font-bold" /></div><div><label class="block text-xs font-extrabold text-[#4A4F57] mb-1">مهندس عمر من حصة الاستوديو (%)</label><input id="share-omar-pct" type="number" required min="0" max="100" step="0.01" value="${shareSettings.omar_pct}" class="w-full px-3.5 py-2.5 rounded-3xl bg-white border border-[#E8EBEE] text-[#111111] font-bold" /></div></div>
                 <button type="submit" class="mt-4 px-5 py-2.5 rounded-full bg-[#111111] text-white font-extrabold text-xs cursor-pointer">حفظ النسب وإعادة الحساب</button>
               </form>
 
@@ -2978,7 +2985,7 @@
                 <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl p-5 space-y-3 shadow-2xs"><div class="flex justify-between items-center"><h4 class="font-black text-base">مهندس عمر</h4><span class="px-3 py-1 rounded-full bg-[#F1F3F5] text-[#111111] font-black text-sm">${shareSettings.omar_pct}%</span></div><div class="grid grid-cols-2 gap-2.5 text-xs"><div class="p-3 rounded-3xl bg-[#F1F3F5]"><span class="text-[#6B7280] block">إجمالي المستحق</span><strong class="text-[#111111] font-black">${formatEGP(partnerTotals.omarDue)}</strong></div><div class="p-3 rounded-3xl bg-rose-50"><span class="text-rose-800 block">تم سحبه</span><strong class="text-rose-900 font-black">-${formatEGP(partnerTotals.omarWithdrawn)}</strong></div></div><div class="p-3.5 rounded-3xl bg-[#2F6FA3]/12 border border-[#2F6FA3]/25"><span class="text-[#2F6FA3] font-bold text-xs block">المتبقي له الآن</span><strong class="text-xl text-[#111111] font-black">${formatEGP(partnerTotals.omarRemaining)}</strong></div></div>
               </div>
 
-              <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl overflow-hidden shadow-2xs"><div class="p-4 border-b border-[#EEF0F2]"><h4 class="font-black text-sm text-[#111111]">تفصيل الحقوق حسب المشروع</h4></div><div class="overflow-x-auto"><table class="w-full text-right text-xs"><thead class="bg-[#F1F3F5] text-[#4A4F57] font-extrabold"><tr><th class="p-3.5">المشروع</th><th class="p-3.5">حجم الشغل المنفذ</th><th class="p-3.5">متبقي شريك / إدارة</th><th class="p-3.5">متبقي مهندس عمر</th></tr></thead><tbody class="divide-y divide-[#EEF0F2]">${target.map((p) => { const share = getPartnerShareSummary(p); return `<tr><td class="p-3.5 font-extrabold text-[#111111]">${p.name}</td><td class="p-3.5 text-[#4A4F57]">${formatEGP(share.base)}</td><td class="p-3.5 font-black text-[#2F6FA3]">${formatEGP(share.adminRemaining)}</td><td class="p-3.5 font-black text-[#2F6FA3]">${formatEGP(share.omarRemaining)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="p-8 text-center text-[#6B7280] font-bold">لا توجد مشاريع ضمن هذا التصفية.</td></tr>'}</tbody></table></div></div>
+              <div class="bg-[#FFFFFF] border border-[#E8EBEE] rounded-3xl overflow-hidden shadow-2xs"><div class="p-4 border-b border-[#EEF0F2]"><h4 class="font-black text-sm text-[#111111]">تفصيل الحقوق حسب المشروع</h4></div><div class="overflow-x-auto"><table class="w-full text-right text-xs"><thead class="bg-[#F1F3F5] text-[#4A4F57] font-extrabold"><tr><th class="p-3.5">المشروع</th><th class="p-3.5">حصة الاستوديو</th><th class="p-3.5">متبقي شريك / إدارة</th><th class="p-3.5">متبقي مهندس عمر</th></tr></thead><tbody class="divide-y divide-[#EEF0F2]">${target.map((p) => { const share = getPartnerShareSummary(p); return `<tr><td class="p-3.5 font-extrabold text-[#111111]">${p.name}<span class="block text-[11px] text-[#6B7280] mt-1">نسبة الاستوديو: ${share.studioPct}%</span></td><td class="p-3.5 text-[#4A4F57]">${formatEGP(share.base)}</td><td class="p-3.5 font-black text-[#2F6FA3]">${formatEGP(share.adminRemaining)}</td><td class="p-3.5 font-black text-[#2F6FA3]">${formatEGP(share.omarRemaining)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="p-8 text-center text-[#6B7280] font-bold">لا توجد مشاريع ضمن هذا التصفية.</td></tr>'}</tbody></table></div></div>
             </div>` : ''}
 
             <!-- جدول تفصيل تكاليف البنود الـ 11 (يظهر بوضوح في التقرير والطباعة) -->
