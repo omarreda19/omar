@@ -131,6 +131,21 @@
     html body aside > div:last-child button { font-size:10px; padding:4px; }
   }
   @media print { .bn { display:none; } }
+  @media screen {
+    html body, html body [class~="bg-[#C7DBEA]"], html body [class~="bg-[#C7DBEA]/90"] { background-color:#FBFAF7; }
+    html body #main-content { background-image:linear-gradient(#2749d60d 1px,transparent 1px),linear-gradient(90deg,#2749d60d 1px,transparent 1px); background-size:24px 24px; }
+    .sum { display:flex; flex-wrap:wrap; gap:12px 32px; align-items:center; padding-bottom:14px; border-bottom:2px solid #2B2B2D; }
+    .sum small { display:block; color:#77777c; font-size:12px; } .sum strong { font-size:22px; font-weight:600; }
+    .sum button, .tw > button:last-child { cursor:pointer; }
+    .sum button { margin-inline-start:auto; background:#2749D6; color:#fff; padding:8px 18px; border-radius:99px; }
+    .city { display:flex; gap:28px; align-items:flex-end; overflow-x:auto; padding:20px 8px 0; }
+    .tw { flex:0 0 140px; text-align:center; }
+    .roof { height:34px; border:1.5px solid #2B2B2D; border-bottom:0; border-radius:70px 70px 0 0; }
+    .fl { display:block; width:100%; height:22px; min-height:0 !important; border:1.5px solid #2B2B2D; border-bottom:0; cursor:pointer; }
+    .tw .nm { width:100%; border-top:4px solid #2B2B2D; padding-top:8px; font-weight:600; font-size:14px; }
+    .info { min-height:24px; margin-top:10px; font-size:14px; }
+  }
+  @media print { .sum, .city, .info { display:none; } }
   </style>
 </head>
 <body class="min-h-screen antialiased selection:bg-[#111111] selection:text-white">
@@ -4045,33 +4060,35 @@
       const box = document.createElement('template');
       box.innerHTML = original.apply(this, arguments);
       const hero = box.content.querySelector('[class*="lg:grid-cols-3"]');
-      const shortcuts = box.content.querySelector('[class*="sm:grid-cols-4"]');
-      if (!hero || !shortcuts) return box.innerHTML;
+      if (!hero) return box.innerHTML;
       const see = canSeeFinance();
-      const money = (v) => see ? formatEGP(v) : '---';
-      let paid = 0, spent = 0, drawn = 0, earned = 0;
-      allowed.forEach((p) => { const f = computeFinancials(p); paid += f.paymentsTotal; spent += f.totalSpent; drawn += f.officeWithdrawn; earned += f.officeEarned; });
-      const ids = new Set(allowed.map((p) => p.id));
-      const pays = STATE.payments.filter((p) => ids.has(p.project_id)).sort((a, b) => String(b.payment_date).localeCompare(String(a.payment_date)));
-      const months = {};
-      pays.forEach((p) => { const m = String(p.payment_date).slice(0, 7); months[m] = (months[m] || 0) + (Number(p.amount) || 0); });
-      const keys = Object.keys(months).sort().slice(-5), max = Math.max(1, ...keys.map((k) => months[k]));
-      const done = STATE.tasks.filter((t) => t.status === 'completed').length;
-      const pct = STATE.tasks.length ? Math.round(done / STATE.tasks.length * 100) : 0;
-      const out = paid + spent ? Math.round(spent / (paid + spent) * 100) : 0;
-      const bars = see ? keys.map((k) => `<div><i style="height:${Math.max(8, months[k] / max * 62)}px"></i><small>${k.slice(5)}/${k.slice(2, 4)}</small></div>`).join('') : '';
-      const rows = see ? pays.slice(0, 4).map((p) => `<div class="tx"><div>${esc(allowed.find((x) => x.id === p.project_id)?.name || 'مشروع')}<br><small>${esc(p.payment_date)}</small></div><strong>${money(p.amount)}</strong></div>`).join('') : '';
-      const bento = document.createElement('div');
-      bento.className = 'bn';
-      bento.innerHTML = `
-        <div class="hi">أهلاً، <span>${esc(STATE.profile?.full_name || 'م. عمر رضا')}</span><br><small>تابع مشاريعك وحساباتك من مكان واحد</small></div>
-        <div class="w4 dark"><button onclick="openNewProjectModal()">مشروع جديد</button><button onclick="switchTab('materials')">الخامات</button></div>
-        <div class="w4"><h4>صافي الرصيد</h4><b>${money(paid - spent - drawn)}</b><div class="bars">${bars}</div></div>
-        <div class="w4 blue"><h4>نسبة الاستوديو</h4><b>${money(earned)}</b><small>تم سحبه: ${money(drawn)}</small><br><small>المتبقي: ${money(earned - drawn)}</small></div>
-        <div class="w4"><h4>المهام المنجزة</h4><div class="gauge" style="background:conic-gradient(from -90deg at 50% 100%,var(--blue) ${pct * 1.8}deg,#dcdad6 0)"></div><b style="text-align:center">${pct}%</b></div>
-        <div class="w8"><h4>آخر الدفعات</h4>${rows || '<small>لا توجد دفعات للعرض</small>'}<button onclick="switchTab('payments')">عرض الدفعات</button></div>
-        <div class="w4"><h4>المصروفات والدفعات</h4>${see ? `<small>مصروف ${out}% / دفعات ${paid + spent ? 100 - out : 0}%</small><div class="split"><i style="flex:${out};background:var(--blue)"></i><i style="flex:${100 - out};background:var(--sand)"></i></div>` : '<small>---</small>'}<button style="margin-top:16px" onclick="switchTab('accounts')">الحسابات</button></div>`;
-      hero.replaceWith(bento);
+      let net = 0, due = 0;
+      allowed.forEach((p) => { const f = computeFinancials(p); net += f.paymentsTotal - f.totalSpent - f.officeWithdrawn; due += f.officeEarned - f.officeWithdrawn; });
+      const colors = ['#E8432E', '#2749D6', '#F7B719'];
+      const towers = allowed.map((p, n) => {
+        const items = STATE.items.filter((i) => i.project_id === p.id);
+        const color = colors[n % 3];
+        const floors = items.map((it) => {
+          const pct = Math.min(100, Math.max(0, Number(it.completion_percentage) || 0));
+          const cost = it.total_cost ?? (Number(it.materials_cost) || 0) + (Number(it.labor_cost) || 0);
+          const text = `${p.name}: ${it.title || 'بند'}، ${pct}%` + (see ? `، ${formatEGP(cost)}` : '');
+          return `<button type="button" class="fl" title="${esc(text)}" aria-label="${esc(text)}" onclick="document.getElementById('bh-info').textContent=this.title" style="background:linear-gradient(to left,${color} ${pct}%,#fff ${pct}%)"></button>`;
+        }).reverse().join('');
+        const done = items.filter((i) => Number(i.completion_percentage) >= 100).length;
+        return `<div class="tw"><div class="roof" style="background:${items.length && done === items.length ? color : '#fff'}"></div>${floors}<button type="button" class="nm" onclick="STATE.selectedProjectId='${esc(p.id)}'; switchTab('projects')">${esc(p.name)}</button><small>${done} من ${items.length} بند</small></div>`;
+      }).join('');
+      const view = document.createElement('div');
+      view.innerHTML = `
+        <div class="sum">
+          <div><small>الرصيد المتاح</small><strong>${see ? formatEGP(net) : '---'}</strong></div>
+          <div><small>المتبقي للاستوديو</small><strong>${see ? formatEGP(due) : '---'}</strong></div>
+          <div><small>مهام متأخرة</small><strong>${STATE.tasks.filter(isTaskOverdue).length}</strong></div>
+          <button type="button" onclick="openNewProjectModal()">مشروع جديد</button>
+        </div>
+        <div class="city">${towers || '<p>أضف أول مشروع عشان يبدأ البناء.</p>'}</div>
+        <p class="info" id="bh-info" aria-live="polite">اضغط على أي دور لعرض تفاصيل البند، أو على اسم المشروع لفتحه.</p>`;
+      hero.replaceWith(view);
+      box.content.querySelector('[class*="sm:grid-cols-4"]')?.remove();
       return box.innerHTML;
     };
   })();
